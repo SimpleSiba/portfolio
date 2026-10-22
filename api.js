@@ -159,3 +159,52 @@ export async function dailyCloses(symbol, key, from) {
   for (const v of j.values || []) { const d = String(v.datetime).slice(0, 10); const c = Number(v.close); if (c > 0) out[d] = c; }
   return out;
 }
+
+// ---------- Israeli CPI (Central Bureau of Statistics), general index 120010 ----------
+// Returns {'YYYY-MM': index} chained from the monthly % changes (so base-period changes don't break ratios).
+export function parseCpi(j) {
+  const pts = [];
+  const walk = (o) => {
+    if (Array.isArray(o)) return o.forEach(walk);
+    if (!o || typeof o !== 'object') return;
+    const y = Number(o.year), m = Number(o.month);
+    if (y > 1900 && m >= 1 && m <= 12) {
+      const pct = o.percent != null ? Number(o.percent) : null;
+      const val = Number(o.currBase?.value ?? o.value ?? o.index);
+      pts.push({ k: `${y}-${String(m).padStart(2, '0')}`, pct: isFinite(pct) ? pct : null, val: val > 0 ? val : null });
+      return;
+    }
+    Object.values(o).forEach(walk);
+  };
+  walk(j);
+  const by = new Map(pts.map((p) => [p.k, p]));
+  const keys = [...by.keys()].sort();
+  if (!keys.length) throw new Error('No CPI data');
+  const out = {};
+  let idx = 100;
+  keys.forEach((k, i) => {
+    const p = by.get(k);
+    if (i > 0) {
+      const prev = by.get(keys[i - 1]);
+      if (p.pct != null) idx *= 1 + p.pct / 100;
+      else if (p.val && prev.val) idx *= p.val / prev.val;
+    }
+    out[k] = +idx.toFixed(6);
+  });
+  return out;
+}
+export async function cpiSeries(fromYear) {
+  const now = new Date();
+  const end = `${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`;
+  const url = `https://api.cbs.gov.il/index/data/price?id=120010&format=json&download=false&startPeriod=01-${fromYear}&endPeriod=${end}&PageSize=1000`;
+  return parseCpi(JSON.parse(await getText(url, 20000)));
+}
+
+// SPY closes adjusted for dividends (total return), if Twelve Data supports it on this key.
+export async function dailyClosesAdjusted(symbol, key, from) {
+  const j = await getJSON(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbol)}&interval=1day&start_date=${from}&outputsize=5000&adjust=all&apikey=${encodeURIComponent(key)}`, 20000);
+  if (j.status === 'error') throw new Error(j.message || 'Twelve Data error');
+  const out = {};
+  for (const v of j.values || []) { const d = String(v.datetime).slice(0, 10); const c = Number(v.close); if (c > 0) out[d] = c; }
+  return out;
+}

@@ -75,7 +75,7 @@ function tradeToTxn({ assetClass, currency, symbol, dateRaw, qty, price, comm },
   } else if (/^(forex|cash)$/i.test(assetClass)) {
     if (symbol.toUpperCase() !== 'USD.ILS') { skipped.push(`Currency pair ${symbol} not supported`); return; }
     // Quantity = USD bought (negative = USD sold back), price = ILS per USD
-    out.push({ id: 'ib-' + hash('fx|' + key), type: 'fx', date, time: timeOf(dateRaw), usd: qty, ils: qty * price, source: 'ibkr' });
+    out.push({ id: 'ib-' + hash('fx|' + key), type: 'fx', date, time: timeOf(dateRaw), usd: qty, ils: qty * price, ...(fees > 0 ? { feesUsd: fees } : {}), source: 'ibkr' });
   } else skipped.push(`${assetClass} ${symbol} not supported`);
 }
 
@@ -85,6 +85,7 @@ function parseActivity(rows) {
   const divs = new Map(); // ticker|date -> {gross, tax}
   let asOf = null, periodFrom = null;
   const positions = {};
+  const cash = {};
   for (const r of rows) {
     const [section, kind] = r;
     if (section === 'Statement' && kind === 'Data' && r[2] === 'Period') { asOf = periodEnd(r[3]); periodFrom = periodEnd(String(r[3]).split(' - ')[0]); }
@@ -94,6 +95,11 @@ function parseActivity(rows) {
     const v = (name) => { const i = h.indexOf(name); return i < 0 ? undefined : r[i + 2]; };
     if (section === 'Open Positions') {
       if (v('DataDiscriminator') === 'Summary' && /^stocks?$/i.test(v('Asset Category') || '')) positions[(v('Symbol') || '').toUpperCase()] = num(v('Quantity'));
+      continue;
+    }
+    if (section === 'Cash Report') {
+      const cur = v('Currency');
+      if (v('Currency Summary') === 'Ending Cash' && /^[A-Z]{3}$/.test(cur || '')) cash[cur] = num(v('Total'));
       continue;
     }
     if (section === 'Trades') {
@@ -122,7 +128,8 @@ function parseActivity(rows) {
     out.push({ id: 'ib-' + hash(`div|${d.ticker}|${d.date}|${d.gross.toFixed(4)}`), type: 'div', ticker: d.ticker, date: d.date,
       grossUsd: +d.gross.toFixed(4), taxUsd: +d.tax.toFixed(4), source: 'ibkr' });
   }
-  return { txns: out, skipped, format: 'Activity Statement', period: asOf && periodFrom ? { from: periodFrom, to: asOf } : null, positions: asOf ? { asOf, shares: positions } : null };
+  return { txns: out, skipped, format: 'Activity Statement', period: asOf && periodFrom ? { from: periodFrom, to: asOf } : null, positions: asOf ? { asOf, shares: positions } : null,
+    cash: asOf && Object.keys(cash).length ? { asOf, ...cash } : null };
 }
 
 function parseFlex(rows) {

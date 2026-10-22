@@ -88,3 +88,40 @@ function monthEnds(dates) {
   dates.forEach((d, i) => { if (i === dates.length - 1 || dates[i + 1].slice(0, 7) !== d.slice(0, 7)) out.push(i); });
   return out.reverse();
 }
+
+// Simple bar chart: labels[], values[] (>= 0). Tap a bar to see its value.
+export function BarChart({ labels, values, fmt, axisFmt, height = 170, label = 'Bar chart', color = 'var(--s1)' }) {
+  const wrap = useRef();
+  const [w, setW] = useState(340);
+  const [hi, setHi] = useState(null);
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    setW(el.clientWidth || 340);
+    const ro = new ResizeObserver(() => setW(el.clientWidth || 340));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const n = values.length;
+  if (!n) return null;
+  const padL = 44, padR = 6, padT = 8, padB = 22;
+  const iw = Math.max(50, w - padL - padR), ih = height - padT - padB;
+  const top = Math.max(...values, 0) * 1.08 || 1;
+  const ticks = niceTicks(0, top, 3).filter((t) => t <= top);
+  const bw = iw / n, gap = Math.min(6, bw * 0.25);
+  const Y = (v) => padT + (1 - v / top) * ih;
+  const every = Math.ceil(n / 8);
+  return html`<div class="chart" ref=${wrap}>
+    <svg width=${w} height=${height} role="img" aria-label=${label}>
+      ${ticks.map((t) => html`<g><line x1=${padL} x2=${padL + iw} y1=${Y(t)} y2=${Y(t)} class=${t === 0 ? 'zero' : 'grid'}/>
+        <text x=${padL - 6} y=${Y(t) + 4} text-anchor="end" class="tick">${(axisFmt || fmt)(t)}</text></g>`)}
+      ${values.map((v, i) => html`<g onClick=${() => setHi(hi === i ? null : i)} style="cursor:pointer">
+        <rect x=${padL + i * bw} y=${padT} width=${bw} height=${ih} fill="transparent"/>
+        ${v > 0 && html`<rect x=${padL + i * bw + gap / 2} y=${Y(v)} width=${Math.max(1, bw - gap)} height=${Y(0) - Y(v)} rx="2" fill=${color} opacity=${hi == null || hi === i ? 1 : 0.45}/>`}
+        ${(n - 1 - i) % every === 0 && html`<text x=${padL + i * bw + bw / 2} y=${height - 6} text-anchor="middle" class="tick">${labels[i]}</text>`}
+      </g>`)}
+    </svg>
+    ${hi != null && html`<div class="tip" style=${`left:${Math.min(Math.max(padL + hi * bw + bw / 2 - 70, 0), w - 150)}px`}>
+      <div class="tip-date">${labels[hi]}</div><div class="tip-row"><b>${fmt(values[hi])}</b></div></div>`}
+  </div>`;
+}

@@ -2,7 +2,7 @@
 
 // Value of each series on each trading day (dates from the benchmark's calendar).
 // closes: {TICKER: {date: close}}; fx: {date: rate}; bench: {date: close} (SPY); live: {TICKER: price} for today.
-export function buildHistory({ txns, closes, fx, bench, today, live = {}, liveFx = null }) {
+export function buildHistory({ txns, closes, fx, bench, benchTr = null, today, live = {}, liveFx = null }) {
   const ty = (t) => t.type || 'buy';
   const stock = txns.filter((t) => ty(t) === 'buy' || ty(t) === 'sell').sort((a, b) => a.date.localeCompare(b.date) || (ty(a) === 'buy' ? -1 : 1));
   if (!stock.length) return null;
@@ -23,7 +23,7 @@ export function buildHistory({ txns, closes, fx, bench, today, live = {}, liveFx
   let bShares = 0, i = 0, j = 0;
   let realU = 0, realI = 0, divU = 0, divI = 0;              // cumulative realised profit and dividends
   let idxU = 100, idxI = 100, prevU = 0, prevI = 0;        // time-weighted "growth of 100"
-  let b0 = null, r0b = null;                               // benchmark start (price, fx)
+  let b0 = null, r0b = null, trLast = null, tr0 = null;    // benchmark start (price, fx); total-return series
   const out = { dates: [], valueUsd: [], valueIls: [], investedUsd: [], investedIls: [], benchUsd: [], benchIls: [],
     stockIls: [], fxIls: [], profitUsd: [], profitIls: [], twrUsd: [], twrIls: [], benchIdxUsd: [], benchIdxIls: [], missing: new Set() };
   for (const d of days) {
@@ -71,7 +71,11 @@ export function buildHistory({ txns, closes, fx, bench, today, live = {}, liveFx
     if (prevU + inU > 0) idxU *= (vU + outU) / (prevU + inU);
     if (r && prevI + inU * r > 0) idxI *= (vI + outU * r) / (prevI + inU * r);
     prevU = vU; prevI = vI || 0;
+    if (benchTr?.[d]) trLast = benchTr[d];
+    // index price: total-return close if we have it (scaled to today's live price on the last day), else price
+    const iPrice = benchTr ? (isToday && live.SPY && trLast && benchLast ? trLast * live.SPY / benchLast : trLast) : bPrice;
     if (b0 == null && bPrice) { b0 = bPrice; r0b = r; }
+    if (tr0 == null && iPrice) tr0 = iPrice;
     out.dates.push(d);
     out.valueUsd.push(vU); out.valueIls.push(vI);
     out.investedUsd.push(iU); out.investedIls.push(iI);
@@ -79,8 +83,8 @@ export function buildHistory({ txns, closes, fx, bench, today, live = {}, liveFx
     out.stockIls.push(sE); out.fxIls.push(r ? fE : null);
     out.profitUsd.push(vU - iU + realU + divU); out.profitIls.push(vI == null ? null : vI - iI + realI + divI);
     out.twrUsd.push(idxU); out.twrIls.push(r ? idxI : null);
-    out.benchIdxUsd.push(bPrice && b0 ? (100 * bPrice) / b0 : null);
-    out.benchIdxIls.push(bPrice && b0 && r && r0b ? (100 * bPrice * r) / (b0 * r0b) : null);
+    out.benchIdxUsd.push(iPrice && tr0 ? (100 * iPrice) / tr0 : null);
+    out.benchIdxIls.push(iPrice && tr0 && r && r0b ? (100 * iPrice * r) / (tr0 * r0b) : null);
   }
   out.missing = [...out.missing];
   return out;

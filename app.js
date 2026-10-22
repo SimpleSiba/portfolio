@@ -5,9 +5,10 @@ import { portfolio, isStale, todayISO, txType, fifoBuyRates } from './calc.js';
 import { parseIbkr, planImport, checkPositions } from './ibkr.js';
 import { xlsxRows, rowsToCsv } from './xlsx.js';
 import { buildHistory, changeOver, rangeStart, rebase } from './history.js';
-import { LineChart } from './charts.js';
+import { LineChart, BarChart } from './charts.js';
+import { taxDetail, yearSummary, taxYears, taxCsv, sellAllEstimate, dividendForecast, sharesOn, IL_CG_RATE } from './tax.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const DEFAULT_SETTINGS = { finnhubKey: '', twelveKey: '', ccy: 'ILS', hide: false, rateMode: 'official', lockId: null };
 const MIN_REFRESH_MS = 60e3;
 
@@ -58,6 +59,8 @@ function parseRoute(hash = location.hash) {
   if (p[0] === 'charts') return { tab: 'charts' };
   if (p[0] === 'import') return { tab: 'settings', page: 'import' };
   if (p[0] === 'conversions') return { tab: 'settings', page: 'conversions' };
+  if (p[0] === 'dividends') return { tab: 'home', page: 'dividends' };
+  if (p[0] === 'tax') return { tab: 'home', page: 'tax' };
   if (p[0] === 't' && p[1]) return { tab: 'holdings', ticker: p[1] };
   if ((p[0] === 'tx' || p[0] === 'lot') && p[1] === 'new') {
     const type = ['buy', 'sell', 'div', 'fx'].includes(p[2]) ? p[2] : 'buy';
@@ -150,7 +153,7 @@ function Welcome({ state, onImport, onIbkr }) {
   </section>`;
 }
 
-function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo }) {
+function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo, extras = {} }) {
   if (!state.lots.length) return html`<${Welcome} state=${state} onImport=${onImport} onIbkr=${onIbkr}/>`;
   const { total, holdings } = pf;
   const open = holdings.filter((h) => !h.closed);
@@ -197,6 +200,21 @@ function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo }) {
       <div><div class="label">Stock moves (open)</div><div class=${'num ' + tone(total.stockEffectIls)}>${fmtSigned(total.stockEffectIls, 'ILS')}</div></div>
       <div><div class="label">Currency (USD/ILS)</div><div class=${'num ' + tone(total.fxEffectIls)}>${fmtSigned(total.fxEffectIls, 'ILS')}</div></div>
     </div>`}
+    ${extras.cash && html`<div class="card cash">
+      <div class="row-between"><div><div class="label">Cash at IBKR</div>
+        <div class="small muted">${[['USD', 'USD'], ['ILS', 'ILS']].filter(([k]) => Math.abs(extras.cash[k] || 0) > 0.005).map(([k]) => fmtMoney(extras.cash[k], k, 2)).join(' + ') || '0'} · as of ${fmtDate(extras.cash.asOf)}</div></div>
+        <div class="num">${fmtMoney(extras.cash['total' + C], ccy)}</div></div>
+      ${total['value' + C] != null && html`<div class="row-between small"><span class="muted">Total with cash</span><b class="num">${fmtMoney(total['value' + C] + extras.cash['total' + C], ccy)}</b></div>`}
+    </div>`}
+    ${extras.sellAll && extras.sellAll.value > 0 && html`<div class="card">
+      <div class="row-between"><div><div class="label">If you sold everything today</div>
+        <div class="small muted">after ≈${fmtMoney(extras.sellAll.tax, 'ILS')} Israeli tax (${IL_CG_RATE * 100}% of the ${extras.sellAll.usedCpi ? 'inflation-adjusted ' : ''}gain) · estimate</div></div>
+        <div class="num">${fmtMoney(extras.sellAll.after, 'ILS')}</div></div>
+    </div>`}
+    <div class="card list">
+      <button class="row" onClick=${() => go('#dividends')}><span class="tk">Dividends</span><span class="num muted">${fmtSigned(total['div' + C], ccy)}</span><${Icon} d=${I.chev} size=${18}/></button>
+      <button class="row" onClick=${() => go('#tax')}><span class="tk">Tax report</span><span class="muted small">sales · dividends · fees</span><${Icon} d=${I.chev} size=${18}/></button>
+    </div>
     ${gainers.length > 0 && html`<h2>Top gainers</h2><div class="card list">${gainers.map(Row)}</div>`}
     ${losers.length > 0 && html`<h2>Top losers</h2><div class="card list">${losers.map(Row)}</div>`}
     ${state.undo && Date.now() - state.undo.at < 864e5 && html`<div class="banner">
@@ -383,7 +401,7 @@ function Charts({ data, ccy, hist, onRetry, noKey, range, setRange }) {
         ${spyG != null && html` <span class=${'num ' + tone(spyG)}>${fmtPct(spyG, 1)}</span> <span class="muted small">S&P 500</span>`}</p>
       <${LineChart} label="Growth of 100 for your portfolio and the S&P 500" dates=${dates} fmt=${(v) => sym + v.toFixed(1)} axisFmt=${(v) => sym + v.toFixed(0)}
         series=${[{ label: 'You', values: you, color: 'var(--s1)' }, { label: 'S&P 500 (SPY)', values: spy, color: 'var(--s2)' }]}/>
-      <p class="small muted">How ${sym}100 would have grown with your picks vs the index, from the start of this period. Deposits and timing removed (time-weighted). Your line includes dividends; SPY is price only.</p>
+      <p class="small muted">How ${sym}100 would have grown with your picks vs the index, from the start of this period. Deposits and timing removed (time-weighted). ${data.benchTr ? 'Both lines include dividends.' : 'Your line includes dividends; SPY is price only (dividend data not available on this key).'}</p>
     </div>
 
     ${ccy === 'ILS' && html`<div class="card chart-card">
@@ -633,6 +651,121 @@ function Conversions({ txns }) {
   </section>`;
 }
 
+// ---------- dividends ----------
+const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function Dividends({ txns, pf, ccy, rate, rateNow }) {
+  const C = ccy === 'ILS' ? 'Ils' : 'Usd';
+  const today = todayISO();
+  const divs = txns.filter((t) => txType(t) === 'div').sort((a, b) => b.date.localeCompare(a.date));
+  if (!divs.length) return html`<section><div class="card placeholder muted">No dividends yet. They come in with your IBKR imports.</div></section>`;
+  const r = (t) => rate(t.date) || t.fx;
+  const net = (t) => t.grossUsd - (t.taxUsd || 0);
+  const inC = (usd, t) => (C === 'Ils' ? usd * r(t) : usd);
+  const yearAgo = `${+today.slice(0, 4) - 1}${today.slice(4)}`;
+  const total = divs.reduce((a, t) => a + inC(net(t), t), 0);
+  const last12 = divs.filter((t) => t.date > yearAgo).reduce((a, t) => a + inC(net(t), t), 0);
+  const sharesNow = Object.fromEntries(pf.holdings.filter((h) => !h.closed).map((h) => [h.ticker, h.shares]));
+  const fc = dividendForecast(txns, sharesNow, today);
+  const nextUsd = Object.values(fc).reduce((a, v) => a + v, 0);
+  const next = C === 'Ils' ? nextUsd * (rateNow || 0) : nextUsd;
+  const openCost = pf.total['cost' + C];
+  const yoc = openCost > 0 ? (C === 'Ils' ? nextUsd * (rateNow || 0) : nextUsd) / openCost : null;
+  // monthly bars from the first dividend month to this month
+  const first = divs.at(-1).date.slice(0, 7);
+  const months = [];
+  for (let [y, m] = first.split('-').map(Number); `${y}-${String(m).padStart(2, '0')}` <= today.slice(0, 7); m === 12 ? (y++, (m = 1)) : m++) months.push(`${y}-${String(m).padStart(2, '0')}`);
+  const perMonth = months.map((k) => divs.filter((t) => t.date.startsWith(k)).reduce((a, t) => a + inC(net(t), t), 0));
+  const years = [...new Set(divs.map((t) => t.date.slice(0, 4)))];
+  const byYear = years.map((y) => { const l = divs.filter((t) => t.date.startsWith(y)); return { y, n: l.length, gross: l.reduce((a, t) => a + inC(t.grossUsd, t), 0), tax: l.reduce((a, t) => a + inC(t.taxUsd || 0, t), 0) }; });
+  const tickers = [...new Set(divs.map((t) => t.ticker))];
+  const byStock = tickers.map((tk) => { const l = divs.filter((t) => t.ticker === tk); return { tk, total: l.reduce((a, t) => a + inC(net(t), t), 0), last12: l.filter((t) => t.date > yearAgo).reduce((a, t) => a + inC(net(t), t), 0), next: (fc[tk] || 0) * (C === 'Ils' ? rateNow || 0 : 1) }; }).sort((a, b) => b.total - a.total);
+  const f = (v) => fmtMoney(v, ccy, 2);
+  const label = (k) => { const [y, m] = k.split('-'); return `${MON3[+m - 1]} ${y.slice(2)}`; };
+  return html`<section>
+    <div class="card grid">
+      <div><div class="label">All time (after tax)</div><div class="num">${f(total)}</div></div>
+      <div><div class="label">Last 12 months</div><div class="num">${f(last12)}</div></div>
+      <div><div class="label">Next 12 months (est.)</div><div class="num">${f(next)}</div></div>
+      <div><div class="label">Yield on cost (est.)</div><div class="num">${yoc == null ? '—' : fmtPct(yoc, 2).replace('+', '')}</div></div>
+    </div>
+    <div class="card chart-card"><h3>Per month</h3>
+      <${BarChart} label="Dividends per month" labels=${months.map(label)} values=${perMonth} fmt=${f} axisFmt=${(v) => fmtCompact(v, ccy)}/>
+      <p class="small muted">${ccy === 'ILS' ? 'In shekels at the official rate on each payment day. ' : ''}Estimate = what each stock paid per share in the last 12 months × the shares you hold now.</p>
+    </div>
+    <h2>By year</h2>
+    <div class="card"><table class="tbl small"><thead><tr><th>Year</th><th>Payments</th><th>Before tax</th><th>Tax withheld</th><th>After tax</th></tr></thead>
+      <tbody>${byYear.map((x) => html`<tr><td>${x.y}</td><td>${x.n}</td><td class="num">${f(x.gross)}</td><td class="num">${f(x.tax)}</td><td class="num"><b>${f(x.gross - x.tax)}</b></td></tr>`)}</tbody></table>
+      ${byYear.every((x) => x.tax === 0) && html`<p class="small muted">No US tax was withheld on these dividends (as in your IBKR statements).</p>`}</div>
+    <h2>By stock</h2>
+    <div class="card"><table class="tbl small"><thead><tr><th>Stock</th><th>All time</th><th>Last 12 mo</th><th>Next 12 mo</th></tr></thead>
+      <tbody>${byStock.map((x) => html`<tr onClick=${() => go('#t/' + x.tk)}><td><b>${x.tk}</b></td><td class="num">${f(x.total)}</td><td class="num">${f(x.last12)}</td><td class="num">${f(x.next)}</td></tr>`)}</tbody></table></div>
+    <h2>Every payment</h2>
+    <div class="card list">${divs.map((t) => html`<button class="row" onClick=${() => go('#tx/' + t.id)}>
+      <span><span class="tk">${t.ticker}</span> <span class="muted small">${fmtDate(t.date)} · ${fmtShares(sharesOn(txns, t.ticker, t.date))} sh</span></span>
+      <span class="num">${f(inC(net(t), t))}${t.taxUsd > 0 ? html` <span class="muted small">(tax ${f(inC(t.taxUsd, t))})</span>` : ''}</span></button>`)}</div>
+  </section>`;
+}
+
+// ---------- tax report ----------
+function TaxReport({ txns, pf, rate, cpi, onExport }) {
+  const detail = useMemo(() => taxDetail(txns, rate, cpi.data), [txns, rate, cpi.data]);
+  const years = taxYears(detail);
+  const [year, setYear] = useState(years[0]);
+  if (!years.length) return html`<section><div class="card placeholder muted">Nothing to report yet — no sales, dividends or fees.</div></section>`;
+  const y = yearSummary(detail, years.includes(year) ? year : years[0]);
+  const S = (v, c) => html`<span class=${tone(v)}>${fmtSigned(v, c, 2)}</span>`;
+  const M = (v, c) => fmtMoney(v, c, 2);
+  const allFeesUsd = detail.fees.reduce((a, x) => a + x.usd, 0);
+  const investedAll = pf.holdings.reduce((a, h) => a + h.investedAllUsd, 0);
+  return html`<section>
+    <div class="chips" role="group" aria-label="Tax year">
+      ${years.map((k) => html`<button class=${'chip ' + (y.year === k ? 'on' : '')} aria-pressed=${y.year === k} onClick=${() => setYear(k)}>${k}</button>`)}
+    </div>
+    <div class="banner small">Figures for your accountant — not tax advice. For the US return, IBKR’s yearly 1099 is the official source (it also handles wash sales and qualified dividends).</div>
+    <div class="card"><h3>Israel (₪)</h3>
+      <div class="grid">
+        <div><div class="label">Sales proceeds</div><div class="num">${M(y.proceedsIls, 'ILS')}</div></div>
+        <div><div class="label">Cost</div><div class="num">${M(y.costIls, 'ILS')}</div></div>
+        <div><div class="label">Nominal gain</div><div class="num">${S(y.gainIls, 'ILS')}</div></div>
+        <div><div class="label">Inflation part</div><div class="num">${y.inflationIls == null ? '—' : M(y.inflationIls, 'ILS')}</div></div>
+        <div><div class="label">Real gain (CPI)</div><div class="num">${y.realGainIls == null ? '—' : S(y.realGainIls, 'ILS')}</div></div>
+        <div><div class="label">Gain (dollar method)</div><div class="num">${S(y.dollarGainIls, 'ILS')}</div></div>
+        <div><div class="label">Dividends before tax</div><div class="num">${M(y.divGrossIls, 'ILS')}</div></div>
+        <div><div class="label">Tax withheld abroad</div><div class="num">${M(y.divTaxIls, 'ILS')}</div></div>
+      </div>
+      <p class="small muted">${cpi.status === 'ok' ? 'Inflation from the CBS consumer price index (known index on each date).' : cpi.status === 'loading' ? 'Loading the consumer price index…' : 'Couldn’t load the consumer price index' + (cpi.error ? ` (${cpi.error})` : '') + ' — real gain not shown.'}
+        ${' '}Your accountant picks the method that applies.</p>
+    </div>
+    <div class="card"><h3>United States ($)</h3>
+      <div class="grid">
+        <div><div class="label">Sales proceeds</div><div class="num">${M(y.proceedsUsd, 'USD')}</div></div>
+        <div><div class="label">Cost</div><div class="num">${M(y.costUsd, 'USD')}</div></div>
+        <div><div class="label">Short-term (≤1 year)</div><div class="num">${S(y.shortUsd, 'USD')}</div></div>
+        <div><div class="label">Long-term (>1 year)</div><div class="num">${S(y.longUsd, 'USD')}</div></div>
+        <div><div class="label">Dividends</div><div class="num">${M(y.divGrossUsd, 'USD')}</div></div>
+        <div><div class="label">Tax withheld</div><div class="num">${M(y.divTaxUsd, 'USD')}</div></div>
+      </div>
+    </div>
+    <div class="card"><h3>Commissions</h3>
+      <div class="grid">
+        <div><div class="label">${y.year}</div><div class="num">${M(y.feesUsd, 'USD')} · ${M(y.feesIls, 'ILS')}</div></div>
+        <div><div class="label">All time</div><div class="num">${M(allFeesUsd, 'USD')}${investedAll > 0 ? html` <span class="muted small">(${(100 * allFeesUsd / investedAll).toFixed(2)}% of buys)</span>` : ''}</div></div>
+      </div>
+      <p class="small muted">Includes currency-conversion fees. Buy and sell commissions are already inside the cost and proceeds above.</p>
+    </div>
+    <h2>Sales in ${y.year}</h2>
+    ${y.sales.length ? html`<div class="card list">${y.sales.map((x) => html`<div class="row static">
+      <span><span class="tk">${x.ticker}</span> <span class="muted small">${fmtShares(x.shares)} sh · bought ${fmtDate(x.buyDate)} · sold ${fmtDate(x.sellDate)} · ${x.longTerm ? '>1 yr' : '≤1 yr'}</span></span>
+      <span class="num small">${S(x.gainUsd, 'USD')}<br/>${x.realGainIls != null ? S(x.realGainIls, 'ILS') : S(x.gainIls, 'ILS')}</span></div>`)}</div>`
+      : html`<div class="card placeholder muted small">No sales in ${y.year}.</div>`}
+    <div class="btns">
+      <button class="btn primary" onClick=${() => onExport(y, 'share')}>Share ${y.year} report (CSV)…</button>
+      <button class="btn" onClick=${() => onExport(y, 'download')}>Download</button>
+    </div>
+    <p class="small muted">Not covered here: foreign-account reports (FBAR) need your Israeli bank and pension balances; the US credit for Israeli tax needs your Israeli assessment.</p>
+  </section>`;
+}
+
 function Settings({ state, saveSettings, onExport, onImport, onIbkr, onRefresh, onDeleteAll, onRecalc, onUndo, onLock, toast }) {
   const s = state.settings;
   const [keys, setKeys] = useState({ finnhubKey: s.finnhubKey, twelveKey: s.twelveKey });
@@ -794,6 +927,16 @@ function LockScreen({ onUnlock, onDisable, fails }) {
 }
 
 // ---------- app ----------
+// Keep the cash snapshot from the most recent statement.
+const newerCash = (a, b) => (!b ? a || null : !a || b.asOf >= a.asOf ? b : a);
+// Is SPY_TR really dividend-adjusted? (older adjusted closes sit below the plain price)
+function spyTotalReturn(closes) {
+  const a = closes.SPY_TR, p = closes.SPY;
+  if (!a || !p) return false;
+  const d = Object.keys(a).filter((k) => p[k]).sort()[0];
+  return !!d && a[d] / p[d] < 0.995;
+}
+
 function App() {
   const [route, setRoute] = useState(parseRoute());
   const [state, setState] = useState(null);
@@ -802,6 +945,8 @@ function App() {
   const [range, setRange] = useState('ALL');
   const [pRange, setPRange] = useState('1Y');
   const [hist, setHist] = useState({ status: 'idle', closes: {}, fx: {} });
+  const [taxData, setTaxData] = useState({ series: null, cpi: { status: 'idle', data: null } });
+  const taxRef = useRef(false);
   const histRef = useRef(false);
   const lastRefresh = useRef(0);
   const stRef = useRef();
@@ -891,7 +1036,7 @@ function App() {
     const firstOf = {};
     for (const t of stockTx) if (!firstOf[t.ticker] || t.date < firstOf[t.ticker]) firstOf[t.ticker] = t.date;
     const first = Object.values(firstOf).sort()[0];
-    firstOf.SPY = first;
+    firstOf.SPY = first; firstOf.SPY_TR = first; // SPY_TR: SPY adjusted for dividends (total return)
     const cached = (await db.kvGet('hist')) || { closes: {}, meta: {} };
     const closes = { ...cached.closes }, meta = { ...cached.meta };
     const todo = Object.keys(firstOf).filter((tk) => force || !meta[tk] || meta[tk].day !== today || meta[tk].from > minus(firstOf[tk], 35));
@@ -902,11 +1047,13 @@ function App() {
       const want = minus(firstOf[tk], 35);
       const have = meta[tk] && meta[tk].from <= want ? meta[tk].to : null;
       try {
-        const got = await paced(() => api.dailyCloses(tk, s.settings.twelveKey, have ? minus(have, 3) : want), (w) => setHist((h) => ({ ...h, waiting: w })));
-        closes[tk] = { ...(have ? closes[tk] : {}), ...got };
+        const from = have ? minus(have, 3) : want;
+        // total-return series must be re-downloaded whole: every past close changes when a dividend is paid
+        const got = await paced(() => (tk === 'SPY_TR' ? api.dailyClosesAdjusted('SPY', s.settings.twelveKey, want) : api.dailyCloses(tk, s.settings.twelveKey, from)), (w) => setHist((h) => ({ ...h, waiting: w })));
+        closes[tk] = tk === 'SPY_TR' ? got : { ...(have ? closes[tk] : {}), ...got };
         const ds = Object.keys(closes[tk]).sort();
         meta[tk] = { from: have ? meta[tk].from : want, to: ds.at(-1) || want, day: today };
-      } catch (e) { errors.push(`${tk}: ${e.message}`); }
+      } catch (e) { if (tk !== 'SPY_TR') errors.push(`${tk}: ${e.message}`); else meta[tk] = { from: want, to: today, day: today, failed: true }; }
       done++;
       setHist((h) => ({ ...h, done, closes: { ...closes } }));
       await db.kvSet('hist', { closes, meta });
@@ -922,8 +1069,53 @@ function App() {
   const histData = useMemo(() => {
     if (!state || !Object.keys(hist.closes || {}).length || !hist.closes.SPY) return null;
     const live = Object.fromEntries(Object.entries(state.quotes).filter(([, q]) => q?.price > 0 && q.fetchedAt && Date.now() - q.fetchedAt < 864e5).map(([k, q]) => [k, q.price]));
-    return buildHistory({ txns: state.lots, closes: hist.closes, fx: hist.fx || {}, bench: hist.closes.SPY, today: todayISO(), live, liveFx: state.fx?.rate });
+    const benchTr = spyTotalReturn(hist.closes) ? hist.closes.SPY_TR : null;
+    const h = buildHistory({ txns: state.lots, closes: hist.closes, fx: hist.fx || {}, bench: hist.closes.SPY, benchTr, today: todayISO(), live, liveFx: state.fx?.rate });
+    if (h) h.benchTr = !!benchTr;
+    return h;
   }, [state?.lots, state?.quotes, state?.fx, hist]);
+
+  // Official rates for every date (tax report, sell-all estimate) and the Israeli CPI, cached for the day.
+  async function ensureTaxData() {
+    const s = stRef.current;
+    if (!s || taxRef.current || !s.lots.length) return;
+    taxRef.current = true;
+    const first = s.lots.reduce((a, t) => (t.date < a ? t.date : a), todayISO());
+    try { const series = await api.officialSeries(minus(first, 10)); setTaxData((d) => ({ ...d, series })); } catch {}
+    const today = todayISO();
+    const cached = await db.kvGet('cpi').catch(() => null);
+    const fromYear = +first.slice(0, 4) - 1;
+    if (cached?.day === today && cached.fromYear <= fromYear) setTaxData((d) => ({ ...d, cpi: { status: 'ok', data: cached.data } }));
+    else {
+      setTaxData((d) => ({ ...d, cpi: { status: cached ? 'ok' : 'loading', data: cached?.data || null } }));
+      try { const data = await api.cpiSeries(fromYear); await db.kvSet('cpi', { day: today, fromYear, data }); setTaxData((d) => ({ ...d, cpi: { status: 'ok', data } })); }
+      catch (e) { setTaxData((d) => ({ ...d, cpi: cached ? { status: 'ok', data: cached.data } : { status: 'error', data: null, error: e.message } })); }
+    }
+    taxRef.current = false;
+  }
+  useEffect(() => { if (state && !state.locked && state.lots.length) ensureTaxData(); }, [!!state, state?.locked, state?.lots.length]);
+  const rate = useMemo(() => {
+    const ser = taxData.series;
+    if (!ser) return () => null;
+    const keys = Object.keys(ser).sort();
+    const memo = new Map();
+    return (d) => {
+      if (memo.has(d)) return memo.get(d);
+      let lo = 0, hi = keys.length - 1, best = null;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (keys[mid] <= d) { best = keys[mid]; lo = mid + 1; } else hi = mid - 1; }
+      const v = best ? ser[best] : null; memo.set(d, v); return v;
+    };
+  }, [taxData.series]);
+  const extras = useMemo(() => {
+    if (!state || !pf) return {};
+    const r = state.fx?.rate;
+    const c = state.meta.cash;
+    const cash = c && r ? { ...c, totalIls: (c.ILS || 0) + (c.USD || 0) * r, totalUsd: (c.USD || 0) + (c.ILS || 0) / r } : null;
+    const lots = pf.holdings.filter((h) => !h.closed).flatMap((h) => h.lots.map((m) => ({ ticker: h.ticker, date: m.lot.date, shares: m.openShares, costUsd: m.costUsd, fxAtBuy: m.lot.fxAtBuy })));
+    const prices = Object.fromEntries(pf.holdings.filter((h) => h.price > 0).map((h) => [h.ticker, h.price]));
+    const sellAll = r && taxData.series ? sellAllEstimate(lots, prices, r, rate, taxData.cpi.data, todayISO()) : null;
+    return { cash, sellAll };
+  }, [state?.lots, state?.quotes, state?.fx, state?.meta, pf, rate, taxData.cpi.data]);
 
   // New version published? (version.json is never cached)
   const [newVersion, setNewVersion] = useState(null);
@@ -966,7 +1158,7 @@ function App() {
     patch({ loading: true });
     try {
       await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
-      const files = ['./', './index.html', './styles.css', './app.js', './calc.js', './db.js', './api.js', './ibkr.js', './xlsx.js', './history.js', './charts.js', './preact-htm.mjs', './manifest.webmanifest', './sw.js'];
+      const files = ['./', './index.html', './styles.css', './app.js', './calc.js', './db.js', './api.js', './ibkr.js', './xlsx.js', './history.js', './charts.js', './tax.js', './preact-htm.mjs', './manifest.webmanifest', './sw.js'];
       await Promise.all(files.map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
       await (await navigator.serviceWorker?.getRegistration())?.update();
     } catch {}
@@ -1048,6 +1240,32 @@ function App() {
     leaveTo(state.lots.some((l) => l.ticker === t.ticker && l.id !== id) ? '#t/' + encodeURIComponent(t.ticker) : '#holdings');
   }
 
+  // Save a text file: 'download' to Downloads, or 'share' through Android's share sheet (falls back to download).
+  async function saveFile(text, base, ext, mime, mode, shareExt = ext, shareMime = mime) {
+    const download = () => {
+      const blob = new Blob([text], { type: mime });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = base + ext;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    };
+    if (mode === 'share') {
+      const file = new File([text], base + shareExt, { type: shareMime });
+      try {
+        if (!navigator.canShare?.({ files: [file] })) throw new Error('not supported');
+        await navigator.share({ files: [file], title: base });
+        return 'Shared';
+      } catch (e) {
+        if (e.name === 'AbortError') return null;
+        try { download(); return 'Sharing not allowed here — saved to Downloads instead'; } catch (e2) { toast('Export failed: ' + e2.message, 'error', 8000); return null; }
+      }
+    }
+    try { download(); return 'Saved to Downloads'; } catch (e) { toast('Export failed: ' + e.message, 'error', 8000); return null; }
+  }
+  async function exportTax(y, mode) {
+    const how = await saveFile(taxCsv(y), `tax-report-${y.year}`, '.csv', 'text/csv', mode);
+    if (how) toast(`${how} · tax-report-${y.year}.csv`, '', 6000);
+  }
   async function exportBackup(mode = 'download') {
     const data = { app: 'portfolio', schemaVersion: 2, exportedAt: new Date().toISOString(), settings: { ccy: state.settings.ccy, rateMode: state.settings.rateMode }, transactions: state.lots };
     const text = JSON.stringify(data, null, 2);
@@ -1110,14 +1328,18 @@ function App() {
   async function pickIbkr(text, fileName) {
     try {
       const parsed = parseIbkr(text);
+      // Fill in fields that older imports didn't keep (conversion fees) on transactions already in the app
+      const byId = new Map(stRef.current.lots.map((t) => [t.id, t]));
+      const fill = parsed.txns.filter((t) => t.feesUsd > 0 && byId.has(t.id) && txType(byId.get(t.id)) === 'fx' && !(byId.get(t.id).feesUsd > 0)).map((t) => ({ ...byId.get(t.id), feesUsd: t.feesUsd }));
+      if (fill.length) { for (const t of fill) await db.putLot(t); await reload(); }
       if (!parsed.txns.length) throw new Error('No stock trades, conversions or dividends found in this file' + (parsed.skipped.length ? ` (${parsed.skipped.length} rows skipped)` : ''));
       const plan = planImport(stRef.current.lots, parsed.txns, parsed.period);
       if (!plan.add.length && parsed.positions) { // nothing to import, but still check positions against this statement
         const check = checkPositions(stRef.current.lots, parsed.positions);
-        const meta = { ...stRef.current.meta, lastCheck: check };
+        const meta = { ...stRef.current.meta, lastCheck: check, cash: newerCash(stRef.current.meta.cash, parsed.cash) };
         await db.kvSet('meta', meta); patch({ meta });
       }
-      patch({ pending: { plan, period: parsed.period, positions: parsed.positions, skipped: parsed.skipped, format: parsed.format, fileName } });
+      patch({ pending: { plan, period: parsed.period, positions: parsed.positions, cash: parsed.cash, skipped: parsed.skipped, format: parsed.format, fileName } });
       go('#import');
     } catch (e) { toast('IBKR import: ' + e.message, 'error', 9000); }
   }
@@ -1135,7 +1357,7 @@ function App() {
       await db.kvSet('undo', { at: Date.now(), label: pending.fileName, lots: stRef.current.lots });
       await db.replaceLots(next);
       const check = checkPositions(next, pending.positions);
-      const meta = { ...stRef.current.meta, lastCheck: check, lastImport: Date.now() };
+      const meta = { ...stRef.current.meta, lastCheck: check, lastImport: Date.now(), cash: newerCash(stRef.current.meta.cash, pending.cash) };
       await db.kvSet('meta', meta);
       await reload();
       patch({ pending: null, meta, undo: { at: Date.now(), label: pending.fileName } });
@@ -1173,24 +1395,26 @@ function App() {
 
   const formType = route.form ? (route.form.isNew ? route.form.type : txType(state.lots.find((t) => t.id === route.form.id) || {})) : null;
   const title = route.form ? (route.form.isNew ? 'New transaction' : 'Edit ' + TYPE_LABEL[formType]?.toLowerCase())
-    : route.page === 'import' ? 'Import from IBKR' : route.page === 'conversions' ? 'Conversions'
+    : route.page === 'import' ? 'Import from IBKR' : route.page === 'conversions' ? 'Conversions' : route.page === 'dividends' ? 'Dividends' : route.page === 'tax' ? 'Tax report'
     : route.ticker ? route.ticker : { home: 'Portfolio', holdings: 'Holdings', charts: 'Charts', settings: 'Settings' }[route.tab];
   const sub = route.form || route.ticker || route.page;
   let body;
   if (route.form) body = html`<${TxForm} key=${location.hash} route=${route} txns=${state.lots} pf=${pf} settings=${state.settings} onSave=${saveTx} onDelete=${deleteTx}/>`;
   else if (route.page === 'import') body = html`<${ImportPreview} pending=${state.pending} resultOf=${resultOf} onConfirm=${confirmIbkr} onCancel=${() => { patch({ pending: null }); back('settings'); }}/>`;
   else if (route.page === 'conversions') body = html`<${Conversions} txns=${state.lots}/>`;
+  else if (route.page === 'dividends') body = html`<${Dividends} txns=${state.lots} pf=${pf} ccy=${ccy} rate=${rate} rateNow=${state.fx?.rate}/>`;
+  else if (route.page === 'tax') body = html`<${TaxReport} txns=${state.lots} pf=${pf} rate=${rate} cpi=${taxData.cpi} onExport=${exportTax}/>`;
   else if (route.ticker) body = html`<${Detail} ticker=${route.ticker} pf=${pf} ccy=${ccy} quotes=${state.quotes} closes=${hist.closes?.[route.ticker]} txns=${state.lots} range=${pRange} setRange=${setPRange}/>`;
   else if (route.tab === 'charts') body = html`<${Charts} data=${histData} ccy=${ccy} hist=${hist} noKey=${!state.settings.twelveKey} onRetry=${() => ensureHistory(true)} range=${range} setRange=${setRange}/>`;
   else if (route.tab === 'holdings') body = html`<${Holdings} pf=${pf} ccy=${ccy} sort=${sort} setSort=${setSort} check=${state.meta.lastCheck}/>`;
   else if (route.tab === 'settings') body = html`<${Settings} state=${view} saveSettings=${saveSettings} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onRefresh=${refresh} onDeleteAll=${deleteAll} onRecalc=${recalcRates} onUndo=${undoImport} onLock=${setLock} toast=${toast}/>`;
-  else body = html`<${Home} pf=${pf} ccy=${ccy} setCcy=${(v) => saveSettings({ ccy: v })} state=${view} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onUndo=${undoImport}/>`;
+  else body = html`<${Home} pf=${pf} ccy=${ccy} setCcy=${(v) => saveSettings({ ccy: v })} state=${view} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onUndo=${undoImport} extras=${extras}/>`;
 
   const showEye = !route.form && route.tab !== 'settings';
   return html`
     <div class="pull" style=${`height:${pull}px;opacity:${pull / 70}`}><span class=${pull > 70 ? 'ready' : ''}><${Icon} d=${I.refresh} size=${20}/></span></div>
     <header class="top">
-      ${sub ? html`<button class="icon" aria-label="Back" onClick=${() => back(route.page ? 'settings' : 'holdings')}><${Icon} d=${I.back}/></button>`
+      ${sub ? html`<button class="icon" aria-label="Back" onClick=${() => back(route.page ? route.tab : 'holdings')}><${Icon} d=${I.back}/></button>`
         : showEye ? html`<button class="icon" aria-label=${HIDE ? 'Show amounts' : 'Hide amounts'} aria-pressed=${HIDE} onClick=${() => saveSettings({ hide: !HIDE })}><${Icon} d=${HIDE ? I.eyeOff : I.eye}/></button>`
         : html`<span class="icon-space"></span>`}
       <h1>${title}</h1>
