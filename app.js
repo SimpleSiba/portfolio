@@ -10,7 +10,7 @@ import * as cloud from './sync.js';
 import { buildSnapshot, snapshotKey } from './snapshot.js';
 import { taxDetail, yearSummary, taxYears, taxCsv, sellAllEstimate, dividendForecast, sharesOn, IL_CG_RATE } from './tax.js';
 
-const VERSION = '2.2.1';
+const VERSION = '2.3.0';
 const DEFAULT_SETTINGS = { finnhubKey: '', twelveKey: '', ccy: 'ILS', hide: false, rateMode: 'official', lockId: null };
 const MIN_REFRESH_MS = 60e3;
 

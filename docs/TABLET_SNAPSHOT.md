@@ -17,12 +17,12 @@ new version (`"v": 2`), published to a new document path (see §1) next to the o
 
 Google Cloud Firestore, accessed with the plain REST API (no Firebase SDK, no sign-in).
 
-- Project id: **`<FIREBASE_PROJECT_ID>`** (also the constant `FIRESTORE_PROJECT` in `sync.js`)
+- Project id: **`portfolio-sync-466a2`** (also the constant `FIRESTORE_PROJECT` in `sync.js`)
 - Document: `snapshots/{syncId}`
 - Read it with one HTTPS GET:
 
 ```
-GET https://firestore.googleapis.com/v1/projects/<FIREBASE_PROJECT_ID>/databases/(default)/documents/snapshots/{syncId}
+GET https://firestore.googleapis.com/v1/projects/portfolio-sync-466a2/databases/(default)/documents/snapshots/{syncId}
 ```
 
 Responses:
@@ -195,7 +195,7 @@ import 'dart:io' show gzip;
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 
-const project = '<FIREBASE_PROJECT_ID>';
+const project = 'portfolio-sync-466a2';
 
 Future<Map<String, dynamic>?> fetchSnapshot(String syncId, String passphrase) async {
   final url = Uri.parse('https://firestore.googleapis.com/v1/projects/$project/databases/(default)/documents/snapshots/$syncId');

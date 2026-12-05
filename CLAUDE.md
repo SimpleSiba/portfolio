@@ -30,3 +30,7 @@ Open http://localhost:8000/ (service worker is off on http unless `?sw` is in th
 Push to `main` on GitHub (`simplesiba/portfolio`). `.github/workflows/deploy.yml` deploys to GitHub Pages
 (https://simplesiba.github.io/portfolio/) in ~1 min. It also unpacks any uploaded `.zip` (old web-upload flow).
 Everything except `.git`, `.github`, `README.md`, `CLAUDE.md`, `docs/`, `test/`, `firestore.rules` is published, so don't commit private files.
+
+## Tests
+`node test/sync.test.mjs` (snapshot + encryption). `node test/read-cloud.mjs <sync-code> <passphrase> [snapshot|backup]` decrypts a live cloud copy like the tablet does.
+Cloud: Firebase project `portfolio-sync-466a2`, rules in `firestore.rules` (paste in console → Firestore → Rules). Tablet contract: `docs/TABLET_SNAPSHOT.md` (v1 frozen).

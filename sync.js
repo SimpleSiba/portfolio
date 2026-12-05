@@ -2,7 +2,7 @@
 // The cloud (Firestore) only ever stores ciphertext. Format: docs/TABLET_SNAPSHOT.md — keep both in step.
 
 // Firebase project id (not a secret: it only names where the encrypted documents live).
-export const FIRESTORE_PROJECT = '';
+export const FIRESTORE_PROJECT = 'portfolio-sync-466a2';
 export const configured = () => !!FIRESTORE_PROJECT;
 const docUrl = (coll, id) => `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT}/databases/(default)/documents/${coll}/${id}`;
 
