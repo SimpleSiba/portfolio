@@ -1,0 +1,28 @@
+rules_version = '2';
+// Paste into Firebase console → Firestore Database → Rules → Publish.
+// Documents are reachable only by their exact 24-character sync code; nobody can list them.
+// Contents are AES-GCM ciphertext (see docs/TABLET_SNAPSHOT.md), so reading one without the passphrase is useless,
+// and any tampering is detected by the reader.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function validId(id) { return id.matches('^[0-9a-hjkmnp-tv-z]{24}$'); }
+    function validDoc() {
+      return request.resource.data.keys().hasOnly(['env'])
+        && request.resource.data.env is string
+        && request.resource.data.env.size() < 900000;
+    }
+    match /snapshots/{id} {
+      allow get, delete: if validId(id);
+      allow create, update: if validId(id) && validDoc();
+      allow list: if false;
+    }
+    match /backups/{id} {
+      allow get, delete: if validId(id);
+      allow create, update: if validId(id) && validDoc();
+      allow list: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -6,6 +6,8 @@ import { parseIbkr, planImport, checkPositions } from './ibkr.js';
 import { xlsxRows, rowsToCsv } from './xlsx.js';
 import { buildHistory, changeOver, rangeStart, rebase } from './history.js';
 import { LineChart, BarChart } from './charts.js';
+import * as cloud from './sync.js';
+import { buildSnapshot, snapshotKey } from './snapshot.js';
 import { taxDetail, yearSummary, taxYears, taxCsv, sellAllEstimate, dividendForecast, sharesOn, IL_CG_RATE } from './tax.js';
 
 const VERSION = '2.2.1';
@@ -117,7 +119,7 @@ function StatusLine({ quotes, fx, tickers, loading, noKey }) {
   return html`<div class="status">
     <span class=${'dot ' + (loading ? 'busy' : stale ? 'stale' : 'fresh')}></span>
     ${loading ? 'Updating…' : noKey ? html`No API key yet · <a href="#settings">add one in Settings</a> for live prices` : `Prices ${fmtAgo(oldest)}`}
-    ${fx?.rate ? html` · USD/ILS ${fx.rate.toFixed(4)}` : ''}
+    ${fx?.rate ? html` · USD/ILS ${fx.rate.toFixed(3)} <span class=${fx.source === 'ecb' ? 'loss' : ''}>(${fx.source === 'ecb' ? 'ECB — Bank of Israel unreachable' : 'Bank of Israel'}${fx.date ? ', ' + fmtDate(fx.date) : ''})</span>` : ''}
   </div>`;
 }
 
@@ -130,7 +132,7 @@ const ACCEPT_BACKUP = 'application/json,.json,text/plain,.txt,.csv,text/csv,text
 const ACCEPT_CSV = '.csv,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain,.txt,.json,application/json,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 // ---------- screens ----------
-function Welcome({ state, onImport, onIbkr }) {
+function Welcome({ state, onImport, onIbkr, onRestore }) {
   return html`<section class="welcome">
     <div class="hero"><div class="big">Welcome</div>
       <p class="muted">Track your stocks with live prices and correct returns. Everything you enter stays on this phone only.</p></div>
@@ -147,21 +149,23 @@ function Welcome({ state, onImport, onIbkr }) {
             <${FilePick} cls="btn small primary" accept=${ACCEPT_CSV} onFile=${onIbkr}>Import from IBKR (CSV)<//>
             <${FilePick} cls="btn small" accept=${ACCEPT_BACKUP} onFile=${onImport}>Restore backup<//>
             <button class="btn small" onClick=${() => go('#tx/new/buy')}>Add a buy</button>
-          </div></div>
+          </div>
+          <${CloudRestore} onRestore=${onRestore} hasData=${false} small=${true}/></div>
       </div>
     </div>
   </section>`;
 }
 
-function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo, extras = {} }) {
-  if (!state.lots.length) return html`<${Welcome} state=${state} onImport=${onImport} onIbkr=${onIbkr}/>`;
+function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo, onRestore, extras = {} }) {
+  if (!state.lots.length) return html`<${Welcome} state=${state} onImport=${onImport} onIbkr=${onIbkr} onRestore=${onRestore}/>`;
   const { total, holdings } = pf;
   const open = holdings.filter((h) => !h.closed);
   const C = ccy === 'ILS' ? 'Ils' : 'Usd';
   const ranked = open.filter((h) => h['totalRet' + C] != null).sort((a, b) => b['totalRet' + C] - a['totalRet' + C]);
   const gainers = ranked.filter((h) => h['totalRet' + C] > 0).slice(0, 3);
   const losers = ranked.filter((h) => h['totalRet' + C] < 0).slice(-3).reverse();
-  const needBackup = !state.meta.lastExport || Date.now() - state.meta.lastExport > 30 * 864e5;
+  const lastBackup = Math.max(state.meta.lastExport || 0, state.meta.lastCloud || 0);
+  const needBackup = !lastBackup || Date.now() - lastBackup > 30 * 864e5;
   const extra = Math.abs(total['realized' + C]) > 1e-9 || Math.abs(total['div' + C]) > 1e-9;
   const Row = (h) => html`<button class="row" onClick=${() => go('#t/' + h.ticker)}>
       <span class="tk">${h.ticker}</span>
@@ -210,6 +214,7 @@ function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo, extr
       <div class="row-between"><div><div class="label">If you sold everything today</div>
         <div class="small muted">after ≈${fmtMoney(extras.sellAll.tax, 'ILS')} Israeli tax (${IL_CG_RATE * 100}% of the ${extras.sellAll.usedCpi ? 'inflation-adjusted ' : ''}gain) · estimate</div></div>
         <div class="num">${fmtMoney(extras.sellAll.after, 'ILS')}</div></div>
+      ${extras.sellAll.missing > 0 && html`<div class="small loss">${plural(extras.sellAll.missing, 'buy has', 'buys have')} no price yet and ${extras.sellAll.missing === 1 ? 'is' : 'are'} left out of this estimate.</div>`}
     </div>`}
     <div class="card list">
       <button class="row" onClick=${() => go('#dividends')}><span class="tk">Dividends</span><span class="num muted">${fmtSigned(total['div' + C], ccy)}</span><${Icon} d=${I.chev} size=${18}/></button>
@@ -220,7 +225,8 @@ function Home({ pf, ccy, setCcy, state, onExport, onImport, onIbkr, onUndo, extr
     ${state.undo && Date.now() - state.undo.at < 864e5 && html`<div class="banner">
       <span>Imported ${state.undo.label}.</span><button class="btn small" onClick=${onUndo}>Undo</button></div>`}
     ${needBackup && html`<div class="banner">
-      <span>${state.meta.lastExport ? 'Last backup over 30 days ago.' : 'No backup yet.'} Your data lives only on this phone.</span>
+      <span>${state.syncOn ? 'Automatic backup hasn’t worked for 30 days — check Settings.' : (lastBackup ? 'Last backup over 30 days ago.' : 'No backup yet.') + ' Your data lives only on this phone.'}</span>
+      ${!state.syncOn && cloud.configured() ? html`<button class="btn small primary" onClick=${() => goTab('settings')}>Turn on auto backup</button>` : ''}
       <button class="btn small" onClick=${() => onExport('download')}>Back up</button>
     </div>`}
   </section>`;
@@ -766,7 +772,7 @@ function TaxReport({ txns, pf, rate, cpi, onExport }) {
   </section>`;
 }
 
-function Settings({ state, saveSettings, onExport, onImport, onIbkr, onRefresh, onDeleteAll, onRecalc, onUndo, onLock, toast }) {
+function Settings({ state, saveSettings, onExport, onImport, onIbkr, onRefresh, onDeleteAll, onRecalc, onUndo, onLock, toast, sync }) {
   const s = state.settings;
   const [keys, setKeys] = useState({ finnhubKey: s.finnhubKey, twelveKey: s.twelveKey });
   const [show, setShow] = useState(false);
@@ -844,7 +850,10 @@ function Settings({ state, saveSettings, onExport, onImport, onIbkr, onRefresh, 
       <p class="small muted">Asks for your fingerprint (or screen lock) when the app opens or returns after a minute in the background. It hides the screen from others; it doesn’t encrypt the data.</p>
     </div>
 
-    <h2>Backup</h2>
+    <h2>Automatic backup & tablet sync</h2>
+    <${SyncCard} ...${sync} toast=${toast} hasData=${state.lots.length > 0}/>
+
+    <h2>Backup files</h2>
     <div class="card form">
       <p class="small muted">Last backup: ${state.meta.lastExport ? new Date(state.meta.lastExport).toLocaleString('en-GB') : 'never'} · storage ${state.persisted ? 'protected' : 'not protected'}</p>
       <div class="two">
@@ -864,6 +873,84 @@ function Settings({ state, saveSettings, onExport, onImport, onIbkr, onRefresh, 
     </div>
     <p class="muted small center">Portfolio v${VERSION}</p>
   </section>`;
+}
+
+// ---------- cloud: automatic backup, tablet sync, restore ----------
+function CloudRestore({ onRestore, hasData, small = false }) {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [pass, setPass] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [sure, setSure] = useState(false);
+  const [err, setErr] = useState('');
+  if (!cloud.configured()) return null;
+  if (!open) return html`<button class=${'btn' + (small ? ' small' : '')} type="button" onClick=${() => setOpen(true)}>Restore from cloud backup…</button>`;
+  const ok = cloud.normaliseSyncId(code) && pass.length > 0;
+  async function run() {
+    if (hasData && !sure) return setSure(true);
+    setBusy(true); setErr('');
+    try { await onRestore(code, pass); setOpen(false); setPass(''); } catch (e) { setErr(e.message); }
+    setBusy(false); setSure(false);
+  }
+  return html`<div class="form cloud-restore">
+    <label>Sync code <span class="hint muted">from Settings on your old phone, e.g. abcd-efgh-…</span>
+      <input value=${code} onInput=${(e) => setCode(e.target.value)} autocomplete="off" autocapitalize="off" spellcheck="false" class="code"/></label>
+    <label>Passphrase<input type="password" value=${pass} onInput=${(e) => setPass(e.target.value)} autocomplete="current-password"/></label>
+    ${err && html`<p class="small loss">${err}</p>`}
+    <button class=${'btn ' + (sure ? 'danger' : 'primary')} type="button" disabled=${!ok || busy} onClick=${run}>
+      ${busy ? 'Restoring…' : sure ? 'Tap again: replace everything on this phone' : 'Restore'}</button>
+  </div>`;
+}
+
+function SyncCard({ rec, onSetup, onToggle, onNow, onOff, onRestore, toast, hasData }) {
+  const [p1, setP1] = useState('');
+  const [p2, setP2] = useState('');
+  const [want, setWant] = useState({ backup: true, tablet: true });
+  const [busy, setBusy] = useState(false);
+  const [sure, setSure] = useState(false);
+  if (!cloud.configured()) return html`<div class="card form"><p class="small muted">Cloud backup isn’t set up in this version of the app yet.</p></div>`;
+  if (!rec) {
+    const ok = p1.length >= 10 && p1 === p2 && (want.backup || want.tablet);
+    return html`<div class="card form">
+      <p class="small muted">Keeps an encrypted copy in the cloud, updated by itself whenever your data changes — nothing to remember. Only your sync code <b>plus</b> your passphrase can open it; the cloud sees scrambled data.</p>
+      <label class="check"><input type="checkbox" checked=${want.backup} onChange=${(e) => setWant({ ...want, backup: e.target.checked })}/> <span>Automatic backup <span class="muted small">(restore on a new phone)</span></span></label>
+      <label class="check"><input type="checkbox" checked=${want.tablet} onChange=${(e) => setWant({ ...want, tablet: e.target.checked })}/> <span>Sync to tablet</span></label>
+      <label>Choose a passphrase <span class="hint muted">10+ characters, e.g. four random words</span>
+        <input type="password" value=${p1} onInput=${(e) => setP1(e.target.value)} autocomplete="new-password"/></label>
+      <label>Repeat passphrase<input type="password" value=${p2} onInput=${(e) => setP2(e.target.value)} autocomplete="new-password"/></label>
+      ${p2 && p1 !== p2 && html`<p class="small loss">The two passphrases don’t match.</p>`}
+      <button class="btn primary" type="button" disabled=${!ok || busy} onClick=${async () => {
+        setBusy(true);
+        try { await onSetup(p1, want); setP1(''); setP2(''); } catch (e) { toast('Couldn’t turn on: ' + e.message, 'error', 8000); }
+        setBusy(false);
+      }}>${busy ? 'Turning on…' : 'Turn on'}</button>
+      <p class="small muted">Write the passphrase down somewhere safe. Nobody can recover it for you.</p>
+      <hr/>
+      <p class="small muted">Already have a cloud backup (new phone)?</p>
+      <${CloudRestore} onRestore=${onRestore} hasData=${hasData}/>
+    </div>`;
+  }
+  const L = rec.last || {};
+  const code = cloud.showSyncId(rec.id);
+  return html`<div class="card form">
+    <div class="row-between"><span>Automatic backup</span>
+      <${Segmented} label="Automatic backup" value=${rec.backup ? 'on' : 'off'} onChange=${(v) => onToggle('backup', v === 'on')} options=${[['off', 'Off'], ['on', 'On']]}/></div>
+    <div class="row-between"><span>Sync to tablet</span>
+      <${Segmented} label="Sync to tablet" value=${rec.tablet ? 'on' : 'off'} onChange=${(v) => onToggle('tablet', v === 'on')} options=${[['off', 'Off'], ['on', 'On']]}/></div>
+    <div class="row-between"><span>Sync code <b class="code">${code}</b></span>
+      <button class="btn small" type="button" onClick=${() => navigator.clipboard?.writeText(code).then(() => toast('Sync code copied'), () => toast('Couldn’t copy', 'error'))}>Copy</button></div>
+    <p class="small muted">To restore on a new phone or to connect the tablet you need this code and your passphrase.</p>
+    <ul class="tests">
+      ${rec.backup && html`<li>Last backup: ${fmtAgo(L.backup?.at)}</li>`}
+      ${rec.tablet && html`<li>Last tablet update: ${fmtAgo(L.snapshot?.at)}</li>`}
+      ${L.err && html`<li class="loss">Last try failed: ${L.err}</li>`}
+    </ul>
+    <div class="two">
+      <button class="btn" type="button" onClick=${onNow}>Sync now</button>
+      <button class=${'btn ' + (sure ? 'danger' : 'ghost')} type="button" onClick=${async () => { if (!sure) return setSure(true); setSure(false); await onOff(); }}>
+        ${sure ? 'Tap again: turn off + delete cloud copies' : 'Turn off'}</button>
+    </div>
+  </div>`;
 }
 
 // ---------- backup validation ----------
@@ -927,6 +1014,12 @@ function LockScreen({ onUnlock, onDisable, fails }) {
 }
 
 // ---------- app ----------
+// Everything a restore needs (no API keys, no sync key). Same format for file backups and cloud backups.
+const backupData = (st) => ({ app: 'portfolio', schemaVersion: 3, exportedAt: new Date().toISOString(),
+  settings: { ccy: st.settings.ccy, rateMode: st.settings.rateMode },
+  meta: { cash: st.meta.cash || null, lastCheck: st.meta.lastCheck || null },
+  transactions: st.lots });
+
 // Keep the cash snapshot from the most recent statement.
 const newerCash = (a, b) => (!b ? a || null : !a || b.asOf >= a.asOf ? b : a);
 // Is SPY_TR really dividend-adjusted? (older adjusted closes sit below the plain price)
@@ -1140,11 +1233,61 @@ function App() {
   }, []);
   const [lockFails, setLockFails] = useState(0);
 
+  // ---------- cloud: automatic backup + tablet snapshot ----------
+  const [syncRec, setSyncRec] = useState(null); // kv 'sync': {id, salt, iter, key (CryptoKey), backup, tablet, last}
+  const syncRef = useRef(null);
+  syncRef.current = syncRec;
+  const liveRef = useRef();
+  liveRef.current = { pf, histData, rate, taxData };
+  const syncBusy = useRef(false), syncAgain = useRef(false), syncForced = useRef(false);
+  useEffect(() => { db.kvGet('sync').then((r) => r && setSyncRec(r)).catch(() => {}); }, []);
+  async function saveSyncRec(rec) { if (rec) await db.kvSet('sync', rec); else await db.kvDel('sync'); syncRef.current = rec; setSyncRec(rec); }
+  // Publish what changed (the first run after opening always refreshes both). Returns an error message or null.
+  async function runSync(force = false) {
+    const s = stRef.current, rec = syncRef.current, L = liveRef.current;
+    if (!s || s.locked || !rec || !cloud.configured() || !L.pf || !(rec.tablet || rec.backup)) return null;
+    if (syncBusy.current) { syncAgain.current = true; return null; }
+    syncBusy.current = true;
+    const last = { ...(rec.last || {}) }, opts = { id: rec.id, salt: rec.salt, iter: rec.iter };
+    let err = null, backedUp = false;
+    try {
+      if (rec.tablet) {
+        const snap = buildSnapshot({ pf: L.pf, txns: s.lots, cash: s.meta.cash, fx: s.fx, hist: L.histData, rate: L.rate, cpi: L.taxData.cpi.data, today: todayISO() });
+        const h = await cloud.sha256hex(snapshotKey(snap));
+        if (force || h !== last.snapshot?.hash) {
+          await cloud.putDoc('snapshots', rec.id, await cloud.seal(snap, rec.key, { ...opts, kind: 'snapshot' }));
+          last.snapshot = { hash: h, at: Date.now() };
+        }
+      }
+      if (rec.backup) {
+        const data = backupData(s);
+        const h = await cloud.sha256hex(JSON.stringify({ ...data, exportedAt: null }));
+        if (force || h !== last.backup?.hash) {
+          await cloud.putDoc('backups', rec.id, await cloud.seal(data, rec.key, { ...opts, kind: 'backup' }));
+          last.backup = { hash: h, at: Date.now() };
+          backedUp = true;
+        }
+      }
+    } catch (e) { err = e.message || String(e); }
+    last.err = err;
+    const cur = syncRef.current;
+    if (cur && cur.id === rec.id) await saveSyncRec({ ...cur, last });
+    if (backedUp) { const meta = { ...stRef.current.meta, lastCloud: Date.now() }; await db.kvSet('meta', meta); patch({ meta }); }
+    syncBusy.current = false;
+    if (syncAgain.current) { syncAgain.current = false; setTimeout(() => runSync(), 1000); }
+    return err;
+  }
+  useEffect(() => {
+    if (!state || state.locked || !syncRec || !(syncRec.tablet || syncRec.backup)) return;
+    const t = setTimeout(() => { const f = !syncForced.current; syncForced.current = true; runSync(f); }, 4000);
+    return () => clearTimeout(t);
+  }, [state?.lots, state?.meta?.cash, state?.fx, histData, taxData.series, taxData.cpi.data, syncRec?.id, syncRec?.tablet, syncRec?.backup, state?.locked]);
+
   if (!state) return html`<div class="loading">Loading…</div>`;
   HIDE = !!state.settings.hide;
   const ccy = state.settings.ccy;
   const noKey = !state.settings.finnhubKey && !state.settings.twelveKey;
-  const view = { ...state, noKey };
+  const view = { ...state, noKey, syncOn: !!syncRec?.backup };
 
   async function saveSettings(p) {
     const settings = { ...stRef.current.settings, ...p };
@@ -1158,7 +1301,7 @@ function App() {
     patch({ loading: true });
     try {
       await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
-      const files = ['./', './index.html', './styles.css', './app.js', './calc.js', './db.js', './api.js', './ibkr.js', './xlsx.js', './history.js', './charts.js', './tax.js', './preact-htm.mjs', './manifest.webmanifest', './sw.js'];
+      const files = ['./', './index.html', './styles.css', './app.js', './calc.js', './db.js', './api.js', './ibkr.js', './xlsx.js', './history.js', './charts.js', './tax.js', './sync.js', './snapshot.js', './preact-htm.mjs', './manifest.webmanifest', './sw.js'];
       await Promise.all(files.map((u) => fetch(u, { cache: 'reload' }).catch(() => {})));
       await (await navigator.serviceWorker?.getRegistration())?.update();
     } catch {}
@@ -1263,12 +1406,11 @@ function App() {
     try { download(); return 'Saved to Downloads'; } catch (e) { toast('Export failed: ' + e.message, 'error', 8000); return null; }
   }
   async function exportTax(y, mode) {
-    const how = await saveFile(taxCsv(y), `tax-report-${y.year}`, '.csv', 'text/csv', mode);
+    const how = await saveFile(taxCsv(y, api.rateInfo.source), `tax-report-${y.year}`, '.csv', 'text/csv', mode);
     if (how) toast(`${how} · tax-report-${y.year}.csv`, '', 6000);
   }
   async function exportBackup(mode = 'download') {
-    const data = { app: 'portfolio', schemaVersion: 2, exportedAt: new Date().toISOString(), settings: { ccy: state.settings.ccy, rateMode: state.settings.rateMode }, transactions: state.lots };
-    const text = JSON.stringify(data, null, 2);
+    const text = JSON.stringify(backupData(stRef.current), null, 2);
     const base = `portfolio-backup-${todayISO()}`;
     const download = () => {
       const blob = new Blob([text], { type: 'application/json' });
@@ -1308,23 +1450,71 @@ function App() {
     if (head.startsWith('{')) return importBackup(head);
     return pickIbkr(head, file.name);
   }
-  async function importBackup(text) {
-    try {
-      const data = JSON.parse(text);
-      const list = Array.isArray(data.transactions) ? data.transactions : data.lots;
-      if (data.app !== 'portfolio' || !Array.isArray(list)) throw new Error('Not a portfolio backup file');
-      const bad = list.find((t) => !validTx(t));
-      if (bad) throw new Error('Invalid entry in file: ' + JSON.stringify(bad).slice(0, 80));
-      await db.replaceLots(list);
-      await reload();
-      const keep = {};
-      if (data.settings?.ccy) keep.ccy = data.settings.ccy;
-      if (data.settings?.rateMode) keep.rateMode = data.settings.rateMode;
-      if (Object.keys(keep).length) await saveSettings(keep);
-      toast(`Imported ${list.length} transactions`);
-      refresh(true);
-    } catch (e) { toast('Import failed: ' + e.message, 'error', 8000); }
+  // Replace everything with a backup's contents (file or cloud). The data it replaces can be undone for a week.
+  async function applyBackup(data, label) {
+    const list = Array.isArray(data.transactions) ? data.transactions : data.lots;
+    if (data.app !== 'portfolio' || !Array.isArray(list)) throw new Error('Not a portfolio backup file');
+    const bad = list.find((t) => !validTx(t));
+    if (bad) throw new Error('Invalid entry in file: ' + JSON.stringify(bad).slice(0, 80));
+    if (stRef.current.lots.length) {
+      await db.kvSet('undo', { at: Date.now(), label, lots: stRef.current.lots });
+      patch({ undo: { at: Date.now(), label } });
+    }
+    await db.replaceLots(list);
+    await reload();
+    if (data.meta && (data.meta.cash !== undefined || data.meta.lastCheck !== undefined)) {
+      const meta = { ...stRef.current.meta, cash: data.meta.cash ?? null, lastCheck: data.meta.lastCheck ?? null };
+      await db.kvSet('meta', meta); patch({ meta });
+    }
+    const keep = {};
+    if (data.settings?.ccy) keep.ccy = data.settings.ccy;
+    if (data.settings?.rateMode) keep.rateMode = data.settings.rateMode;
+    if (Object.keys(keep).length) await saveSettings(keep);
+    refresh(true);
+    return list.length;
   }
+  async function importBackup(text) {
+    try { const n = await applyBackup(JSON.parse(text), 'backup file'); toast(`Imported ${n} transactions`); }
+    catch (e) { toast('Import failed: ' + e.message, 'error', 8000); }
+  }
+  async function cloudRestore(code, pass) {
+    const id = cloud.normaliseSyncId(code);
+    if (!id) throw new Error('That sync code doesn’t look right (24 letters and digits)');
+    const env = await cloud.getDoc('backups', id);
+    if (!env) throw new Error('No cloud backup found for this sync code');
+    const key = await cloud.deriveKey(pass, env.salt, env.iter);
+    const data = await cloud.unseal(env, key, { kind: 'backup', id });
+    const n = await applyBackup(data, 'cloud restore');
+    const old = syncRef.current;
+    await saveSyncRec({ id, salt: env.salt, iter: env.iter, key, backup: true, tablet: old?.id === id ? !!old.tablet : false, last: {} });
+    syncForced.current = false;
+    toast(`Restored ${n} transactions · automatic backup is on`, '', 6000);
+    goTab('home');
+  }
+  const syncProps = {
+    rec: syncRec,
+    onRestore: cloudRestore,
+    onSetup: async (pass, want) => {
+      const salt = cloud.newSalt();
+      const key = await cloud.deriveKey(pass, salt);
+      syncForced.current = false;
+      await saveSyncRec({ id: cloud.newSyncId(), salt, iter: cloud.ITER, key, backup: !!want.backup, tablet: !!want.tablet, last: {} });
+      toast('Turned on — your sync code is shown below', '', 6000);
+    },
+    onToggle: async (field, on) => { if (on) syncForced.current = false; await saveSyncRec({ ...syncRef.current, [field]: on }); },
+    onNow: async () => {
+      if (syncBusy.current) return toast('Already syncing…');
+      const err = await runSync(true);
+      toast(err ? 'Sync failed: ' + err : 'Synced', err ? 'error' : '', err ? 8000 : 3000);
+    },
+    onOff: async () => {
+      const rec = syncRef.current;
+      try { await cloud.delDoc('snapshots', rec.id); await cloud.delDoc('backups', rec.id); }
+      catch (e) { return toast('Couldn’t delete the cloud copies: ' + e.message + ' — try again online', 'error', 8000); }
+      await saveSyncRec(null);
+      toast('Turned off · cloud copies deleted');
+    },
+  };
   async function pickIbkr(text, fileName) {
     try {
       const parsed = parseIbkr(text);
@@ -1407,8 +1597,8 @@ function App() {
   else if (route.ticker) body = html`<${Detail} ticker=${route.ticker} pf=${pf} ccy=${ccy} quotes=${state.quotes} closes=${hist.closes?.[route.ticker]} txns=${state.lots} range=${pRange} setRange=${setPRange}/>`;
   else if (route.tab === 'charts') body = html`<${Charts} data=${histData} ccy=${ccy} hist=${hist} noKey=${!state.settings.twelveKey} onRetry=${() => ensureHistory(true)} range=${range} setRange=${setRange}/>`;
   else if (route.tab === 'holdings') body = html`<${Holdings} pf=${pf} ccy=${ccy} sort=${sort} setSort=${setSort} check=${state.meta.lastCheck}/>`;
-  else if (route.tab === 'settings') body = html`<${Settings} state=${view} saveSettings=${saveSettings} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onRefresh=${refresh} onDeleteAll=${deleteAll} onRecalc=${recalcRates} onUndo=${undoImport} onLock=${setLock} toast=${toast}/>`;
-  else body = html`<${Home} pf=${pf} ccy=${ccy} setCcy=${(v) => saveSettings({ ccy: v })} state=${view} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onUndo=${undoImport} extras=${extras}/>`;
+  else if (route.tab === 'settings') body = html`<${Settings} state=${view} saveSettings=${saveSettings} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onRefresh=${refresh} onDeleteAll=${deleteAll} onRecalc=${recalcRates} sync=${syncProps} onUndo=${undoImport} onLock=${setLock} toast=${toast}/>`;
+  else body = html`<${Home} pf=${pf} ccy=${ccy} setCcy=${(v) => saveSettings({ ccy: v })} state=${view} onExport=${exportBackup} onImport=${importAny} onIbkr=${importAny} onUndo=${undoImport} onRestore=${cloudRestore} extras=${extras}/>`;
 
   const showEye = !route.form && route.tab !== 'settings';
   return html`

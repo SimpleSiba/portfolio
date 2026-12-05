@@ -29,4 +29,4 @@ Open http://localhost:8000/ (service worker is off on http unless `?sw` is in th
 ## Publish
 Push to `main` on GitHub (`simplesiba/portfolio`). `.github/workflows/deploy.yml` deploys to GitHub Pages
 (https://simplesiba.github.io/portfolio/) in ~1 min. It also unpacks any uploaded `.zip` (old web-upload flow).
-Everything except `.git`, `.github`, `README.md`, `CLAUDE.md` is published, so don't commit private files.
+Everything except `.git`, `.github`, `README.md`, `CLAUDE.md`, `docs/`, `test/`, `firestore.rules` is published, so don't commit private files.

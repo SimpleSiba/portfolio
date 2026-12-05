@@ -132,13 +132,13 @@ export function dividendForecast(txns, sharesNow, today) {
 }
 
 // CSV for the accountant: one year, every sale lot, dividends, fees, totals. Plain numbers, comma separated.
-export function taxCsv(sum) {
+export function taxCsv(sum, rateSource = 'boi') {
   const n = (v, d = 2) => (v == null || !isFinite(v) ? '' : v.toFixed(d));
   const q = (s) => (/[",\n]/.test(s) ? `"${String(s).replace(/"/g, '""')}"` : s);
   const L = [];
   const row = (...c) => L.push(c.map((x) => q(String(x ?? ''))).join(','));
   row(`Tax year ${sum.year} — investment summary (prepared by the Portfolio app; check with your accountant)`);
-  row('Rates: Bank of Israel representative rate on each date. CPI: known index on each date. FIFO lots.');
+  row(`Rates: ${rateSource === 'ecb' ? 'European Central Bank USD/ILS rate on each date (Bank of Israel was unreachable — ask your accountant to check)' : 'Bank of Israel representative rate on each date'}. CPI: known index on each date. FIFO lots.`);
   row();
   row('SALES (one row per buy lot closed)');
   row('Ticker', 'Buy date', 'Sell date', 'Shares', 'Held >1 year (US)', 'Cost USD', 'Proceeds USD', 'Gain USD', 'Rate at buy', 'Rate at sale', 'Cost ILS', 'Proceeds ILS', 'Nominal gain ILS', 'CPI at buy', 'CPI at sale', 'Inflation amount ILS', 'Real gain ILS (CPI method)', 'Gain ILS (dollar method)');

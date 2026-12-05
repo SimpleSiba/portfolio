@@ -120,15 +120,16 @@ async function boiSeries(from) {
   return out;
 }
 
-let cache = null; // {from, day, series, source}
+let cache = null; // {from, day, at, series, source}
+// Re-download after 2 hours: today's Bank of Israel rate appears in the afternoon (Israel time).
 export async function officialSeries(from) {
   const day = todayUTC();
-  if (cache && cache.day === day && cache.from <= from) return cache.series;
+  if (cache && cache.day === day && cache.from <= from && Date.now() - cache.at < 2 * 3600e3) return cache.series;
   let series, source;
   try { series = await boiSeries(from); source = 'boi'; }
   catch { series = await fxSeries(from); source = 'ecb'; }
   rateInfo.source = source;
-  cache = { from, day, series, source };
+  cache = { from, day, at: Date.now(), series, source };
   return series;
 }
 

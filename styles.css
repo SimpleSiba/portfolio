@@ -198,3 +198,8 @@ nav.tabs button span { font-size: 11px; }
 .card.cash .row-between + .row-between { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .card h3 { margin-top: 0; }
 .banner.small { font-size: 13px; }
+
+/* cloud sync */
+.code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; letter-spacing: .03em; }
+.cloud-restore { display: grid; gap: 10px; margin-top: 8px; }
+.card.form hr { border: 0; border-top: 1px solid rgba(127,127,127,.25); width: 100%; margin: 4px 0; }
