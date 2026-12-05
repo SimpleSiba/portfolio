@@ -33,7 +33,7 @@ jobs:
       - name: Collect site files
         run: |
           mkdir _site
-          tar --exclude=./.git --exclude=./.github --exclude=./_site --exclude=./README.md -cf - . | tar -xf - -C _site
+          tar --exclude=./.git --exclude=./.github --exclude=./_site --exclude=./README.md --exclude=./CLAUDE.md -cf - . | tar -xf - -C _site
           ls -la _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

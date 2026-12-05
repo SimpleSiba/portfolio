@@ -8,7 +8,7 @@ import { buildHistory, changeOver, rangeStart, rebase } from './history.js';
 import { LineChart, BarChart } from './charts.js';
 import { taxDetail, yearSummary, taxYears, taxCsv, sellAllEstimate, dividendForecast, sharesOn, IL_CG_RATE } from './tax.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.2.1';
 const DEFAULT_SETTINGS = { finnhubKey: '', twelveKey: '', ccy: 'ILS', hide: false, rateMode: 'official', lockId: null };
 const MIN_REFRESH_MS = 60e3;
 

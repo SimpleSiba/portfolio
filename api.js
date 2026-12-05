@@ -107,18 +107,14 @@ const isoMinus = (iso, days) => new Date(Date.parse(iso) - days * 864e5).toISOSt
 const todayUTC = () => new Date().toISOString().slice(0, 10);
 export const rateInfo = { source: null }; // 'boi' | 'ecb'
 
+// Bank of Israel representative rate, served by Frankfurter (free, no key, allows browser requests).
+// The Bank's own server (edge.boi.gov.il) sends no CORS header, so a web page can't read it directly.
 async function boiSeries(from) {
-  const url = `https://edge.boi.gov.il/FusionEdgeServer/sdmx/v2/data/dataflow/BOI.STATISTICS/EXR/1.0/RER_USD_ILS?startperiod=${from}&format=csv`;
-  const text = await getText(url);
-  const lines = text.trim().split(/\r?\n/);
-  const head = lines[0].split(',').map((h) => h.replace(/"/g, '').trim().toUpperCase());
-  const iT = head.indexOf('TIME_PERIOD'), iV = head.indexOf('OBS_VALUE');
-  if (iT < 0 || iV < 0) throw new Error('Unexpected Bank of Israel format');
+  const j = await getJSON(`https://api.frankfurter.dev/v2/rates?base=USD&quotes=ILS&providers=BOI&from=${from}`, 20000);
   const out = {};
-  for (const l of lines.slice(1)) {
-    const c = l.split(',').map((x) => x.replace(/"/g, '').trim());
-    const d = c[iT], v = Number(c[iV]);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && v > 1 && v < 10) out[d] = v;
+  for (const r of Array.isArray(j) ? j : []) {
+    const v = Number(r.rate);
+    if (r.quote === 'ILS' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && v > 1 && v < 10) out[r.date] = v;
   }
   if (!Object.keys(out).length) throw new Error('No Bank of Israel rates');
   return out;
